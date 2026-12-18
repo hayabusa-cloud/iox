@@ -20,7 +20,7 @@
 | 错误 | `Classify` 的结果 | 调用方的操作 |
 |---|---|---|
 | `nil` | `OutcomeOK` | 继续或结束传输 |
-| `ErrWouldBlock` | `OutcomeWouldBlock` | 等待 I/O 就绪后重试 |
+| `ErrWouldBlock` | `OutcomeWouldBlock` | 如还有待处理的数据，等 I/O 就绪后再重试 |
 | `ErrMore` | `OutcomeMore` | 保持操作有效，接收下一次完成通知 |
 | 其他错误 | `OutcomeFailure` | 处理错误时计入已经传输的字节 |
 
@@ -34,7 +34,7 @@
 go get code.hybscloud.com/iox
 ```
 
-第二次调用 `Copy` 时，先传输了 `"world"`，随后读取器才返回 `ErrWouldBlock`。调用方用 `CopyN` 取走这五个字节，再调用自己提供的 `waitReadable` 等待数据源重新可读。[等待就绪的示例](examples/wouldblock.go)
+前两次调用 `Copy` 各写入 5 个字节。读到 `"hello"` 时返回的 `ErrMore` 表示操作仍在继续。此时 `"world"` 已在队列中。读完 `"world"` 后，下一次读取返回 `(0, ErrWouldBlock)`，因此第二次 `Copy` 返回 `(5, ErrWouldBlock)`。调用方两次都用 `CopyN` 取走 `dst` 中的数据，只在第二次之后调用自己提供的 `waitReadable` 等待数据源可读。[等待就绪的示例](examples/wouldblock.go)
 
 ```go
 src := &reader{
@@ -91,27 +91,32 @@ func (r *reader) Read(p []byte) (int, error) {
 
 ## 标准控制循环
 
-调用方应先处理进展，再用包内辅助函数分类控制：
+这次只复制一条 13 字节的消息。这里仅数据源可能阻塞。每次调用 `CopyN` 后，先从剩余字节数中减去 `n`，再检查 `err`。复制完 `"hello"` 后还剩 8 字节，复制完 `"world"` 后还剩 3 字节，因此最后一次调用会把 `"NEXT"` 留给下次读取。[可运行的示例](example_copyn_test.go)
 
 ```go
-for {
-	n, err := op()
-	if n > 0 {
-		consume(n)
-	}
+src := &reader{
+	{data: "hello", err: iox.ErrMore},
+	{data: "world"},
+	{err: iox.ErrWouldBlock},
+	{data: "ioxNEXT"},
+}
+var dst bytes.Buffer
+remaining := int64(13)
+for remaining > 0 {
+	n, err := iox.CopyN(&dst, src, remaining)
+	remaining -= n
 
-	switch {
-	case err == nil:
-		return nil
-	case iox.IsWouldBlock(err):
-		wait()
+	switch iox.Classify(err) {
+	case iox.OutcomeMore:
 		continue
-	case iox.IsMore(err):
-		continue
-	default:
+	case iox.OutcomeWouldBlock:
+		waitReadable()
+	case iox.OutcomeFailure:
 		return err
 	}
 }
+fmt.Println(dst.String()) // helloworldiox
+return nil
 ```
 
 ## API 概览
