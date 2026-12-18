@@ -20,7 +20,7 @@ Ses fonctions de copie et de duplication de flux (tee) utilisent les interfaces 
 | Erreur | Résultat de `Classify` | Action |
 |---|---|---|
 | `nil` | `OutcomeOK` | Poursuivre ou terminer le transfert |
-| `ErrWouldBlock` | `OutcomeWouldBlock` | Attendre que la ressource soit prête avant de réessayer |
+| `ErrWouldBlock` | `OutcomeWouldBlock` | S’il reste du travail, attendre que la ressource soit prête avant de réessayer |
 | `ErrMore` | `OutcomeMore` | Garder l’opération active et observer la prochaine complétion |
 | Autre erreur | `OutcomeFailure` | Traiter l’erreur en tenant compte des octets déjà transférés |
 
@@ -34,7 +34,7 @@ Ce module nécessite Go 1.27 ou une version ultérieure.
 go get code.hybscloud.com/iox
 ```
 
-Le deuxième appel à `Copy` transfère `"world"` avant que le lecteur renvoie `ErrWouldBlock`. L’appelant consomme ces cinq octets avec `CopyN`, puis utilise sa fonction `waitReadable` pour attendre que la lecture puisse reprendre. [Exemple d’attente](examples/wouldblock.go)
+Les deux premiers appels à `Copy` écrivent chacun cinq octets. Après `"hello"`, `ErrMore` indique que l’opération reste active. Ici, `"world"` est déjà dans la file. La lecture qui suit `"world"` renvoie `(0, ErrWouldBlock)`. Le deuxième appel à `Copy` renvoie donc `(5, ErrWouldBlock)`. L’appelant vide `dst` avec `CopyN` dans les deux cas et utilise sa fonction `waitReadable` uniquement après le deuxième appel. [Exemple d’attente](examples/wouldblock.go)
 
 ```go
 src := &reader{
@@ -91,27 +91,32 @@ func (r *reader) Read(p []byte) (int, error) {
 
 ## Boucle de contrôle canonique
 
-Les appelants devraient d'abord gérer le progrès, puis classifier le contrôle avec les fonctions auxiliaires du package :
+Copiez un seul message de 13 octets. Seule la lecture peut bloquer ici. Après chaque appel à `CopyN`, soustrayez `n` du nombre d’octets restants avant de vérifier `err`. Il reste 8 octets après `"hello"` et 3 après `"world"`. Le dernier appel laisse donc `"NEXT"` en attente de lecture. [Exemple exécutable](example_copyn_test.go)
 
 ```go
-for {
-	n, err := op()
-	if n > 0 {
-		consume(n)
-	}
+src := &reader{
+	{data: "hello", err: iox.ErrMore},
+	{data: "world"},
+	{err: iox.ErrWouldBlock},
+	{data: "ioxNEXT"},
+}
+var dst bytes.Buffer
+remaining := int64(13)
+for remaining > 0 {
+	n, err := iox.CopyN(&dst, src, remaining)
+	remaining -= n
 
-	switch {
-	case err == nil:
-		return nil
-	case iox.IsWouldBlock(err):
-		wait()
+	switch iox.Classify(err) {
+	case iox.OutcomeMore:
 		continue
-	case iox.IsMore(err):
-		continue
-	default:
+	case iox.OutcomeWouldBlock:
+		waitReadable()
+	case iox.OutcomeFailure:
 		return err
 	}
 }
+fmt.Println(dst.String()) // helloworldiox
+return nil
 ```
 
 ## Aperçu de l’API

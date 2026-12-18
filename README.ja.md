@@ -20,7 +20,7 @@ Go `io` パッケージ向けのノンブロッキングセマンティクス：
 | エラー | `Classify` の結果 | 呼び出し側の処理 |
 |---|---|---|
 | `nil` | `OutcomeOK` | 転送を続けるか終了する |
-| `ErrWouldBlock` | `OutcomeWouldBlock` | I/O の準備完了を待って再試行する |
+| `ErrWouldBlock` | `OutcomeWouldBlock` | 残りの処理があれば、I/O の準備完了を待って再試行する |
 | `ErrMore` | `OutcomeMore` | 操作を維持し、次の完了を受け取る |
 | その他のエラー | `OutcomeFailure` | 転送済みのバイト数を考慮してエラーを処理する |
 
@@ -34,7 +34,7 @@ Go `io` パッケージ向けのノンブロッキングセマンティクス：
 go get code.hybscloud.com/iox
 ```
 
-2 回目の `Copy` は `"world"` を転送した後、`ErrWouldBlock` を返します。呼び出し側は `CopyN` でこの 5 バイトを消費してから、自身の `waitReadable` 関数で再び読み取り可能になるまで待ちます。[読み取りの再試行例](examples/wouldblock.go)
+最初の 2 回の `Copy` はそれぞれ 5 バイトを書き込みます。`"hello"` とともに返る `ErrMore` は、操作が継続中であることを示します。この例では `"world"` がすでにキューに入っています。`"world"` を読み取った次の `Read` が `(0, ErrWouldBlock)` を返すため、2 回目の `Copy` は `(5, ErrWouldBlock)` を返します。呼び出し側はどちらの場合も `CopyN` で `dst` からデータを取り出し、2 回目の後だけ自分で用意した `waitReadable` で読み取り可能になるまで待ちます。[読み取りの再試行例](examples/wouldblock.go)
 
 ```go
 src := &reader{
@@ -91,27 +91,32 @@ func (r *reader) Read(p []byte) (int, error) {
 
 ## 標準的な制御ループ
 
-呼び出し側はまず進捗を処理し、その後でパッケージのヘルパーによって制御を分類してください。
+ここでは 13 バイトのメッセージを 1 件だけコピーします。ブロックする可能性があるのは読み取り側だけです。`CopyN` が返すバイト数を残りのバイト数から引いてから `err` を確認します。`"hello"` の後は残り 8 バイト、`"world"` の後は残り 3 バイトなので、最後の呼び出しでも `"NEXT"` は未読のままです。[実行例](example_copyn_test.go)
 
 ```go
-for {
-	n, err := op()
-	if n > 0 {
-		consume(n)
-	}
+src := &reader{
+	{data: "hello", err: iox.ErrMore},
+	{data: "world"},
+	{err: iox.ErrWouldBlock},
+	{data: "ioxNEXT"},
+}
+var dst bytes.Buffer
+remaining := int64(13)
+for remaining > 0 {
+	n, err := iox.CopyN(&dst, src, remaining)
+	remaining -= n
 
-	switch {
-	case err == nil:
-		return nil
-	case iox.IsWouldBlock(err):
-		wait()
+	switch iox.Classify(err) {
+	case iox.OutcomeMore:
 		continue
-	case iox.IsMore(err):
-		continue
-	default:
+	case iox.OutcomeWouldBlock:
+		waitReadable()
+	case iox.OutcomeFailure:
 		return err
 	}
 }
+fmt.Println(dst.String()) // helloworldiox
+return nil
 ```
 
 ## API 概要

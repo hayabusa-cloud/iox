@@ -20,7 +20,7 @@ Its copy and tee helpers use Go’s standard `io.Reader` and `io.Writer` interfa
 | Error | `Classify` result | Caller action |
 |---|---|---|
 | `nil` | `OutcomeOK` | Continue or finish the transfer |
-| `ErrWouldBlock` | `OutcomeWouldBlock` | Wait for readiness before retrying |
+| `ErrWouldBlock` | `OutcomeWouldBlock` | If work remains, wait for readiness before retrying |
 | `ErrMore` | `OutcomeMore` | Keep the operation active and observe the next completion |
 | Other error | `OutcomeFailure` | Handle the error with the count already reported |
 
@@ -34,7 +34,7 @@ This module requires Go 1.27 or later.
 go get code.hybscloud.com/iox
 ```
 
-The second `Copy` transfers `"world"` before the reader reports `ErrWouldBlock`. The caller consumes those five bytes with `CopyN`, then uses its `waitReadable` function to wait for the source to become readable again. [Readiness example](examples/wouldblock.go)
+The first two `Copy` calls each write five bytes. `ErrMore` after `"hello"` means the operation is still active. Here `"world"` is already queued. The read after `"world"` returns `(0, ErrWouldBlock)`, so the second `Copy` returns `(5, ErrWouldBlock)`. The caller drains `dst` with `CopyN` both times and calls its own `waitReadable` only after the second copy. [Readiness example](examples/wouldblock.go)
 
 ```go
 src := &reader{
@@ -91,27 +91,32 @@ func (r *reader) Read(p []byte) (int, error) {
 
 ## Canonical control loop
 
-Callers should handle progress first, then classify control with the package helpers:
+Copy one 13-byte message. Only the source can block here. Subtract each `CopyN` count before checking `err`. That leaves 8 bytes after `"hello"` and 3 after `"world"`, so the last call leaves `"NEXT"` unread. [Runnable example](example_copyn_test.go)
 
 ```go
-for {
-	n, err := op()
-	if n > 0 {
-		consume(n)
-	}
+src := &reader{
+	{data: "hello", err: iox.ErrMore},
+	{data: "world"},
+	{err: iox.ErrWouldBlock},
+	{data: "ioxNEXT"},
+}
+var dst bytes.Buffer
+remaining := int64(13)
+for remaining > 0 {
+	n, err := iox.CopyN(&dst, src, remaining)
+	remaining -= n
 
-	switch {
-	case err == nil:
-		return nil
-	case iox.IsWouldBlock(err):
-		wait()
+	switch iox.Classify(err) {
+	case iox.OutcomeMore:
 		continue
-	case iox.IsMore(err):
-		continue
-	default:
+	case iox.OutcomeWouldBlock:
+		waitReadable()
+	case iox.OutcomeFailure:
 		return err
 	}
 }
+fmt.Println(dst.String()) // helloworldiox
+return nil
 ```
 
 ## API overview
