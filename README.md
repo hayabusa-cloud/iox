@@ -11,9 +11,11 @@ Language: **English** | [简体中文](./README.zh-CN.md) | [Español](./README.
 
 ## Overview
 
-`iox` is for non-blocking I/O stacks where “wait for readiness before retrying” (`ErrWouldBlock`) and “keep observing the same operation” (`ErrMore`) are normal control flow.
+`iox` signals when to wait for readiness and when to expect another completion from the same operation.
 
-Its copy and tee helpers use Go’s standard `io.Reader` and `io.Writer` interfaces. In the familiar `(n, err)` result, `n` reports bytes already transferred and `err` guides the caller’s next step. Either signal can accompany zero or more bytes, so account for `n` first.
+A non-blocking writer can accept `"pi"` from `"ping"` and return `ErrWouldBlock`. Once the writer is ready, only `"ng"` remains to send.
+
+The copy and tee helpers in `iox` use Go’s standard `io.Reader` and `io.Writer` interfaces. In each `(n, err)` result, account for `n` first, then use `err` to decide what to do next. Both `ErrWouldBlock` and `ErrMore` can accompany zero or more bytes.
 
 ## I/O results
 
@@ -160,7 +162,9 @@ return nil
 
 Call `Wait.Arm` with the driver’s enqueue function. The trigger can signal before `Arm` returns. The first accepted `Signal.Deliver` enqueues one `Ready`. A worker can claim it once with `TryResume` to run the continuation. If `Deliver` returns `false`, the source keeps its value. [Typed completion example](example_await_test.go)
 
-`WriteStep` records the count and error from each write. If the writer accepts only a prefix and returns `ErrWouldBlock`, a wake permits one attempt to write the suffix to the same writer. If the writer accepts the whole buffer, the step finishes with its error, including `ErrWouldBlock`. Keep the buffer valid and unmodified until completion or successful withdrawal.
+In the [`WriteStep` example](example_write_step_test.go), both writes fill a two-byte buffer. Each time, `Step.Observation` records two bytes and `ErrWouldBlock`. The wait returned by `Step.Next` tells you whether to resume.
+
+After `"pi"`, arm the wait. A wake permits one attempt to write the remaining `"ng"` to the same writer. After `"ng"`, `Next` returns the total of four bytes, the final `ErrWouldBlock` and a zero wait. Keep the input slice valid and unmodified until the write finishes or `Wait.Withdraw` succeeds.
 
 ## Backoff — Adaptive Waiting for External I/O
 

@@ -11,9 +11,11 @@ Langue : [English](./README.md) | [简体中文](./README.zh-CN.md) | [Español]
 
 ## Aperçu
 
-`iox` s’adresse aux piles d’E/S non bloquantes où « attendre que la ressource soit prête avant de réessayer » (`ErrWouldBlock`) et « continuer à observer la même opération » (`ErrMore`) font partie du flux de contrôle normal.
+`iox` indique à l’appelant quand attendre que la ressource soit prête et quand une nouvelle complétion est attendue pour la même opération.
 
-Ses fonctions de copie et de duplication de flux (tee) utilisent les interfaces standard `io.Reader` et `io.Writer` de Go. Dans le couple habituel `(n, err)`, `n` indique le nombre d’octets déjà transférés et `err` guide la suite du traitement. Avec l’un ou l’autre signal, `n` peut être nul ou positif. Tenez d’abord compte des `n` octets transférés.
+Lors d’une écriture non bloquante de `"ping"`, la destination peut accepter `"pi"` et renvoyer `ErrWouldBlock`. Quand elle est de nouveau prête, il ne reste que `"ng"` à envoyer.
+
+Les fonctions de copie et de duplication de flux (tee) de `iox` utilisent les interfaces standard `io.Reader` et `io.Writer` de Go. Pour chaque résultat `(n, err)`, tenez d’abord compte des `n` octets transférés, puis utilisez `err` pour décider de la suite. Avec `ErrWouldBlock` comme avec `ErrMore`, `n` peut être nul ou positif.
 
 ## Résultats des E/S
 
@@ -160,7 +162,9 @@ return nil
 
 Passez à `Wait.Arm` la fonction de mise en file de l’exécuteur. La source peut émettre un signal avant le retour de `Arm`. Le premier appel accepté à `Signal.Deliver` place un `Ready` dans la file. Un seul appel à `TryResume` peut le consommer et exécuter la continuation. Si `Deliver` renvoie `false`, la source conserve la valeur. [Exemple de réception d’une valeur typée](example_await_test.go)
 
-`WriteStep` enregistre le nombre d’octets et l’erreur de chaque écriture. Si la destination accepte seulement un préfixe et renvoie `ErrWouldBlock`, un signal autorise une tentative d’écriture des octets restants vers la même destination. Si elle accepte tout le tampon, l’étape se termine avec l’erreur renvoyée, y compris `ErrWouldBlock`. Gardez le tampon valide et intact jusqu’à la fin de l’opération ou au retrait effectif de l’attente.
+Dans l’[exemple de `WriteStep`](example_write_step_test.go), chaque écriture remplit un tampon de deux octets. Dans les deux cas, `Step.Observation` enregistre deux octets et `ErrWouldBlock`. La valeur de `Wait` renvoyée par `Step.Next` indique s’il faut reprendre l’écriture.
+
+Après l’écriture de `"pi"`, enregistrez l’attente avec `Arm`. Chaque notification autorise une tentative d’écriture vers la même destination. Ici, il reste `"ng"` à écrire. Après l’écriture de `"ng"`, `Next` renvoie le total de quatre octets, le dernier `ErrWouldBlock` et la valeur zéro de `Wait`. Conservez la tranche d’entrée intacte et valide jusqu’à la fin de l’écriture ou au succès de `Wait.Withdraw`.
 
 ## Backoff — attente adaptative pour E/S externe
 
