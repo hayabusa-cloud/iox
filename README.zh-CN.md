@@ -11,9 +11,11 @@
 
 ## 概述
 
-`iox` 面向非阻塞 I/O 栈。在这类系统中，“等待 I/O 就绪后重试”（`ErrWouldBlock`）和“继续观察同一操作”（`ErrMore`）都是正常的控制流。
+`iox` 通过信号告诉调用方何时需要等待 I/O 就绪，何时应继续关注同一操作的后续完成通知。
 
-它的复制和分流（tee）函数使用 Go 标准库的 `io.Reader` 和 `io.Writer` 接口。在常见的返回值 `(n, err)` 中，`n` 表示已传输的字节数，`err` 指明调用方下一步该怎么做。无论返回哪种信号，`n` 都可能为零或正数。先将这 `n` 个字节计入传输进度，再处理信号。
+非阻塞写入端可能只接受 `"ping"` 中的 `"pi"` 就返回 `ErrWouldBlock`。等到写入端再次就绪时，只需发送剩下的 `"ng"`。
+
+`iox` 的复制和分流（tee）函数使用 Go 标准库的 `io.Reader` 和 `io.Writer` 接口。每次收到 `(n, err)`，先把 `n` 个字节计入传输进度，再根据 `err` 决定下一步操作。无论返回 `ErrWouldBlock` 还是 `ErrMore`，`n` 都可能为零或正数。
 
 ## I/O 结果
 
@@ -160,7 +162,9 @@ return nil
 
 调用 `Wait.Arm` 时传入执行器的入队函数。事件源可以在 `Arm` 返回前发出信号。首次被接受的 `Signal.Deliver` 调用将一个 `Ready` 放入队列。工作线程可用 `TryResume` 领取这项工作并执行续体，只有一次领取会成功。如果 `Deliver` 返回 `false`，事件源仍然拥有该值。 [接收类型化结果的示例](example_await_test.go)
 
-`WriteStep` 记录每次写入的字节数和错误。如果写入端只接受了前缀并返回 `ErrWouldBlock`，收到通知后可以向同一写入端尝试写入一次剩余部分。如果写入端接受了整个缓冲区，操作就以此次返回的错误结束，包括 `ErrWouldBlock`。操作完成或成功撤回等待之前，请保持缓冲区有效且不修改其内容。
+在 [`WriteStep` 示例](example_write_step_test.go)中，两次写入都填满了容量为 2 字节的缓冲区。`Step.Observation` 每次记录的都是 2 字节和 `ErrWouldBlock`。是否需要恢复写入，取决于 `Step.Next` 返回的 `Wait`。
+
+写入 `"pi"` 后，调用 `Arm` 注册等待。每次就绪通知允许 `WriteStep` 向同一写入端重试一次，此时只剩下 `"ng"`。写入 `"ng"` 后，`Next` 返回累计写入的字节数 `4`、最后一次写入的 `ErrWouldBlock` 和零值 `Wait`。在写入完成或 `Wait.Withdraw` 成功之前，请保持输入切片有效且不修改其内容。
 
 ## Backoff — 外部 I/O 的自适应等待
 

@@ -11,9 +11,11 @@ Idioma: [English](./README.md) | [简体中文](./README.zh-CN.md) | **Español*
 
 ## Descripción general
 
-`iox` está pensado para pilas de E/S no bloqueante en las que «espera a que el recurso esté listo antes de reintentar» (`ErrWouldBlock`) y «sigue observando la misma operación» (`ErrMore`) forman parte del flujo de control normal.
+`iox` indica cuándo hay que esperar a que el recurso esté listo y cuándo cabe esperar otra finalización de la misma operación.
 
-Sus funciones de copia y duplicación de datos (tee) usan las interfaces estándar `io.Reader` e `io.Writer` de Go. En el par habitual `(n, err)`, `n` indica cuántos bytes se han transferido y `err` guía el siguiente paso. Con cualquiera de las dos señales, `n` puede ser cero o positivo, así que contabiliza primero los bytes indicados por `n`.
+Un escritor no bloqueante puede aceptar los dos primeros bytes de `"ping"`, `"pi"`, y devolver `ErrWouldBlock`. Cuando vuelva a estar listo, solo quedará por enviar `"ng"`.
+
+Las funciones de copia y duplicación de datos (tee) de `iox` usan las interfaces estándar `io.Reader` e `io.Writer` de Go. En cada resultado `(n, err)`, contabiliza primero los `n` bytes transferidos y luego usa `err` para decidir cómo continuar. Tanto con `ErrWouldBlock` como con `ErrMore`, `n` puede ser cero o positivo.
 
 ## Resultados de E/S
 
@@ -160,7 +162,9 @@ return nil
 
 Llama a `Wait.Arm` con la función que usa el ejecutor para encolar trabajo. La fuente puede emitir una señal antes de que `Arm` regrese. La primera llamada aceptada a `Signal.Deliver` encola un `Ready`. Un trabajador puede reclamarlo una sola vez con `TryResume` para ejecutar la continuación. Si `Deliver` devuelve `false`, la fuente conserva el valor. [Ejemplo de finalización tipada](example_await_test.go)
 
-`WriteStep` registra el número de bytes y el error de cada escritura. Si el escritor acepta solo un prefijo y devuelve `ErrWouldBlock`, una señal permite intentar escribir los bytes restantes en el mismo destino. Si acepta todo el búfer, el paso termina con el error devuelto, incluido `ErrWouldBlock`. Mantenga el búfer válido y sin modificar hasta que termine la operación o se retire la espera con éxito.
+En el [ejemplo de `WriteStep`](example_write_step_test.go), cada escritura llena un búfer de dos bytes. En ambos casos, `Step.Observation` registra dos bytes y `ErrWouldBlock`. El valor de `Wait` que devuelve `Step.Next` indica si hay que reanudar la escritura.
+
+Tras escribir `"pi"`, registra la espera con `Arm`. Cada notificación permite un intento de escritura en el mismo destino. Aquí solo queda `"ng"`. Tras escribir `"ng"`, `Next` devuelve el total de cuatro bytes, el último `ErrWouldBlock` y el valor cero de `Wait`. Mantén el slice de entrada válido y sin modificar hasta que termine la escritura o `Wait.Withdraw` tenga éxito.
 
 ## Backoff — espera adaptativa para E/S externa
 
